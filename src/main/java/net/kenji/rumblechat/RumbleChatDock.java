@@ -29,6 +29,7 @@ import net.kenji.rumblechat.rumble.RumbleSender;
  *   rc:timeout  {username, seconds, nonce} -> replies rc:timeout_result {ok, error, ...}
  *   cp:spotlight_show  {id, name, html, ...} -> Chat Spotlight shows it; every dock gets cp:spotlight
  *   cp:spotlight_clear                       -> Chat Spotlight hides it;  every dock gets cp:spotlight
+ *   cp:first_check {key, meta_id, historical} -> replies cp:first {meta_id} only if it's a first-time chatter
  *   savePreferences {...}          -> stored in this dock's settings (like the stock dock)
  *   openLink    "url"
  */
@@ -80,6 +81,21 @@ public class RumbleChatDock extends Widget {
             if (e != null && e.isJsonObject()) WORKER.submit(() -> this.plugin.getSpotlight().show(e.getAsObject()));
         });
         instance.on("cp:spotlight_clear", () -> WORKER.submit(() -> this.plugin.getSpotlight().clear()));
+
+        // First-time chatters on platforms without their own flag (YouTube etc.). Answered
+        // straight away: it's a quick in-memory lookup and the dock is waiting to draw it.
+        instance.on("cp:first_check", (JsonElement e) -> {
+            if (e == null || !e.isJsonObject()) return;
+            JsonObject data = e.getAsObject();
+            String metaId = Json.str(data, "meta_id");
+            FirstChatters fc = this.plugin.getFirstChatters();
+            if (fc == null || metaId == null) return;
+            if (fc.check(Json.str(data, "key"), metaId, Json.bool(data, "historical"))) {
+                Map<String, Object> r = JsonOut.obj();
+                r.put("meta_id", metaId);
+                this.emit(instance, "cp:first", r);
+            }
+        });
 
         // Caffeinated fires the page's "init" BEFORE it reports the page READY (which is when
         // this method runs), so the page's startup rc:hello can arrive before the handlers above

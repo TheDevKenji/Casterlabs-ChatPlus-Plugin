@@ -49,17 +49,22 @@ public class RumbleKoiBridge {
     private final boolean showRants;
     private final boolean showBadges;
     private final @Nullable String platformIcon; // data: URI, first badge
+    private final @Nullable FirstChatters firstChatters;
+    /** Set once Koi refuses FIRST_TIME_CHATTER (an older Koi), so we stop sending it. */
+    private static volatile boolean firstAttrUnsupported = false;
 
     private boolean firstInit = true;
     private int emitted = 0;
 
-    public RumbleKoiBridge(String platform, long chatId, boolean showHistory, boolean showRants, boolean showBadges, @Nullable String platformIcon) {
+    public RumbleKoiBridge(String platform, long chatId, boolean showHistory, boolean showRants, boolean showBadges, @Nullable String platformIcon,
+        @Nullable FirstChatters firstChatters) {
         this.platform = platform;
         this.streamer = profile(platform, "rumble-stream-" + chatId);
         this.showHistory = showHistory;
         this.showRants = showRants;
         this.showBadges = showBadges;
         this.platformIcon = platformIcon;
+        this.firstChatters = firstChatters;
     }
 
     /* ---------------- */
@@ -73,14 +78,14 @@ public class RumbleKoiBridge {
                 this.cacheUsersAndChannels(data);
                 // The init event replays recent chat history. Show it only if asked,
                 // and only on the very first connection.
-                this.handleMessages(data, this.firstInit && this.showHistory);
+                this.handleMessages(data, this.firstInit && this.showHistory, false);
                 this.firstInit = false;
                 break;
             }
 
             case "messages": {
                 this.cacheUsersAndChannels(data);
-                this.handleMessages(data, true);
+                this.handleMessages(data, true, true);
                 break;
             }
 
@@ -105,7 +110,8 @@ public class RumbleKoiBridge {
     /* Messages         */
     /* ---------------- */
 
-    private void handleMessages(JsonObject data, boolean emit) {
+    /** @param live false for the history Rumble replays on connect (never flagged as first-time). */
+    private void handleMessages(JsonObject data, boolean emit, boolean live) {
         JsonArray messages = Json.arr(data, "messages");
         if (messages == null) return;
 
@@ -117,12 +123,29 @@ public class RumbleKoiBridge {
 
             // Always remember IDs (even un-shown history) so reconnects don't replay them.
             boolean isNew = this.markSeen(id);
-            if (!emit || !isNew) continue;
+            if (!isNew) continue;
+
+            // Remember every chatter, even in history we don't show.
+            boolean first = false;
+            String userId = Json.str(msg, "user_id");
+            if (this.firstChatters != null && userId != null && !Json.str(msg, "text", "").isEmpty() && !this.isBroadcaster(userId)) {
+                first = this.firstChatters.rumble(userId, metaId(id), live && emit);
+            }
+            if (!emit) continue;
 
             try {
-                Map<String, Object> event = this.toRichMessage(msg, id);
+                Map<String, Object> event = this.toRichMessage(msg, id, first && !firstAttrUnsupported);
                 if (event == null) continue;
-                KoiDispatch.send(JsonOut.toJsonObject(event), true);
+                try {
+                    KoiDispatch.send(JsonOut.toJsonObject(event), true);
+                } catch (Throwable t) {
+                    if (!first || firstAttrUnsupported) throw t;
+                    // This Koi may not know FIRST_TIME_CHATTER. Send it without; the
+                    // Stream Chat Plus dock still highlights it (it asks the plugin).
+                    firstAttrUnsupported = true;
+                    LOG.accept("Koi refused the FIRST_TIME_CHATTER attribute; Rumble first-timers will only show in the Stream Chat Plus dock. (" + t + ")", null);
+                    KoiDispatch.send(JsonOut.toJsonObject(this.toRichMessage(msg, id, false)), true);
+                }
                 if (++this.emitted <= 3) {
                     LOG.accept("Sent Rumble message #" + this.emitted + " to Caffeinated chat: " + Json.str(msg, "text", ""), null);
                 }
@@ -132,7 +155,7 @@ public class RumbleKoiBridge {
         }
     }
 
-    private @Nullable Map<String, Object> toRichMessage(JsonObject msg, String id) {
+    private @Nullable Map<String, Object> toRichMessage(JsonObject msg, String id, boolean firstTime) {
         String text = Json.str(msg, "text", "");
         JsonObject rant = Json.obj(msg, "rant");
         boolean isRant = rant != null && this.showRants;
@@ -153,7 +176,14 @@ public class RumbleKoiBridge {
             donations.add(d);
         }
 
-        return richMessage(this.streamer, sender, text, donations, metaId(id), parseTime(Json.str(msg, "time")), isRant);
+        Map<String, Object> e = richMessage(this.streamer, sender, text, donations, metaId(id), parseTime(Json.str(msg, "time")), isRant);
+        if (firstTime) {
+            List<Object> attrs = new ArrayList<>();
+            if (isRant) attrs.add("HIGHLIGHTED");
+            attrs.add("FIRST_TIME_CHATTER");
+            e.put("attributes", attrs);
+        }
+        return e;
     }
 
     private void hide(String rumbleMessageId) {
@@ -364,6 +394,16 @@ public class RumbleKoiBridge {
         user.put("followers_count", -1);
         user.put("subscriber_count", -1);
         return user;
+    }
+
+    /** The channel owner (Rumble's "admin" badge) is never a first-time chatter. */
+    private boolean isBroadcaster(String userId) {
+        JsonArray badges = Json.arr(this.users.get(userId), "badges");
+        if (badges == null) return false;
+        for (JsonElement e : badges) {
+            if ("admin".equals(Json.elemStr(e))) return true;
+        }
+        return false;
     }
 
     private static @Nullable String roleFor(String slug) {

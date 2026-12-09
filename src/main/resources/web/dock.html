@@ -14,6 +14,7 @@
 		--primary9: #e93d82; --primary11: #ff92ad;
 		--error: #ff6369; --link: #70b8ff;
 		--live: #22c55e; --live-bg: rgba(34, 197, 94, .12);
+		--first-chatter: #e51445;
 		color-scheme: dark;
 	}
 	:root[data-appearance="LIGHT"] {
@@ -24,6 +25,7 @@
 		--primary9: #e93d82; --primary11: #cb1d63;
 		--error: #dc3e42; --link: #0d74ce;
 		--live: #16a34a; --live-bg: rgba(22, 163, 74, .12);
+		--first-chatter: #dc3e42;
 		color-scheme: light;
 	}
 	* { box-sizing: border-box; }
@@ -133,6 +135,22 @@
 	.sp-on:not(.sp-button) #chat > li.sp-live, .sp-on:not(.sp-button) #history-list > li.sp-live { padding-right: 5.25rem; }
 	.sp-on:not(.sp-button) li.sp-live::after { content: "ON SCREEN"; position: absolute; top: .5rem; right: .625rem; font-size: .625rem;
 		font-weight: 700; letter-spacing: .06em; color: var(--live); pointer-events: none; }
+
+	/* First-time chatters: red outline + "First Time Chatter" tag over the bottom-right corner.
+	   Sizes are in em so they follow the Text Size preference. */
+	.ftc-bubble { display: none; }
+	.show-first-chatters .ftc-note { display: none; }
+	.show-first-chatters #chat > li.first-chatter, .show-first-chatters #history-list > li.first-chatter {
+		overflow: visible; padding: .375rem .5rem; margin: .125rem 0 .9em; box-shadow: inset 0 0 0 2px var(--first-chatter); }
+	.show-first-chatters.bubbles #chat > li.first-chatter, .show-first-chatters.bubbles #history-list > li.first-chatter {
+		padding: .4375rem .625rem; margin: 0 0 .9em; border-color: var(--first-chatter); box-shadow: inset 0 0 0 1px var(--first-chatter); }
+	.show-first-chatters li.first-chatter .ftc-bubble {
+		display: block; position: absolute; right: .5rem; bottom: -.75em; z-index: 2; pointer-events: none; user-select: none;
+		padding: .15em .6em; border-radius: 9999px; border: 1px solid #000;
+		background: var(--first-chatter); color: #fff; font-size: .75em; font-weight: 700; line-height: 1.25; white-space: nowrap;
+		text-shadow: 0 1px 2px rgba(0, 0, 0, .35); box-shadow: 0 2px 6px rgba(0, 0, 0, .35); }
+	/* Keep it clear of the "Show on stream" button. */
+	.sp-on.sp-button li.sp-pickable:not(.deleted).first-chatter .ftc-bubble { right: 2.75rem; }
 
 	/* Floating buttons */
 	.fab { position: absolute; right: 12px; border-radius: 9999px; padding: 4px; background: var(--base3); border: 1px solid var(--base6); cursor: pointer; display: none; line-height: 0; }
@@ -362,6 +380,7 @@
 			<li class="row"><span>Show the user's platform</span><label class="switch"><input type="checkbox" id="p-showPlatform"><i></i></label></li>
 			<li class="row"><span>Show Activities (follows, subs, etc)</span><label class="switch"><input type="checkbox" id="p-showActivities"><i></i></label></li>
 			<li class="row"><span>Show the user's pronouns</span><label class="switch"><input type="checkbox" id="p-showPronouns"><i></i></label></li>
+			<li class="row"><span>Highlight first-time chatters</span><label class="switch"><input type="checkbox" id="p-highlightFirstChatters"><i></i></label></li>
 			<li class="row"><span>Show messages as bubbles</span><label class="switch"><input type="checkbox" id="p-messageBubbles"><i></i></label></li>
 			<li class="row"><span>Use alternating message backgrounds</span><label class="switch"><input type="checkbox" id="p-showZebraStripes"><i></i></label></li>
 		</ul>
@@ -431,7 +450,7 @@
 		colorBy: 'THEME', playDingOnMessage: false, readMessagesAloud: false, ttsVoice: 'Google Translate English',
 		ttsOrDingVolume: 0.5, textSize: 1, showChatTimestamps: true, showBadges: true, showViewers: false,
 		showPlatform: true, showActivities: false, showPronouns: false, showZebraStripes: false,
-		messageBubbles: true, inputBoxPreferences: {}
+		messageBubbles: true, highlightFirstChatters: true, inputBoxPreferences: {}
 	};
 
 	/* ------------------------------------------------------------------ */
@@ -455,6 +474,7 @@
 	const chatElements = {}; // meta_id -> { element, event, refresh }
 	const knownUsers = {}; // UPID -> latest user object seen
 	const chatHistory = []; // { element, event }
+	const firstMeta = new Set(); // message IDs that are someone's first message
 
 	const messageHistory = [];
 	let historyIndex = -1;
@@ -560,7 +580,7 @@
 			case 'RICH_MESSAGE': {
 				let html = '';
 				const attrs = event.attributes || [];
-				if (attrs.includes('FIRST_TIME_CHATTER')) html += '<span class="note">🎂 First time chatter</span>';
+				if (attrs.includes('FIRST_TIME_CHATTER')) html += '<span class="note ftc-note">🎂 First time chatter</span>';
 				if (attrs.includes('ANNOUNCEMENT')) html += '<span class="note">📣 Announcement</span>';
 				if (event.reply_target) {
 					const t = chatElements[event.reply_target];
@@ -644,8 +664,79 @@
 			li.insertAdjacentHTML('beforeend', `<button type="button" class="sp-btn" title="Show on stream">${SP_BTN_ICON}</button>`);
 			if (sid === sp.current_id) li.classList.add('sp-live');
 		}
+		if (isFirstMessage(event)) markFirst(li);
 		(listEl || chatBox).appendChild(li);
 		return li;
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* First-time chatters                                                */
+	/* ------------------------------------------------------------------ */
+	// Twitch flags a viewer's first message itself (FIRST_TIME_CHATTER), and the plugin adds
+	// the same flag to Rumble messages. YouTube & co. have no such flag, so we ask the plugin,
+	// which remembers everyone who has chatted before (Settings > ChatPlus > First-Time Chatters).
+
+	function msgId(event) {
+		return (event && (event.meta_id || event.id)) || null;
+	}
+
+	function isFirstMessage(event) {
+		if (event.event_type !== 'RICH_MESSAGE') return false;
+		const m = msgId(event);
+		if ((event.attributes || []).includes('FIRST_TIME_CHATTER')) {
+			if (m) firstMeta.add(m);
+			return true;
+		}
+		return !!(m && firstMeta.has(m));
+	}
+
+	function markFirst(li) {
+		if (li.classList.contains('first-chatter')) return;
+		li.classList.add('first-chatter');
+		li.insertAdjacentHTML('beforeend', '<span class="ftc-bubble">First Time Chatter</span>');
+	}
+
+	function needsFirstCheck(event) {
+		if (event.event_type !== 'RICH_MESSAGE' || !msgId(event)) return false;
+		if ((event.attributes || []).includes('FIRST_TIME_CHATTER')) return false;
+		const s = event.sender;
+		if (!s || !s.platform) return false;
+		if (s.platform === 'TWITCH') return false; // Twitch says so itself.
+		const id = String(s.id || '');
+		if (!id || id === 'rumble-chat-plugin') return false;
+		// Other Custom Integrations (Ko-fi etc.) aren't chatters.
+		if (s.platform === 'CUSTOM_INTEGRATION' && !id.startsWith('rumble-')) return false;
+		// Not you.
+		if ((s.roles || []).includes('BROADCASTER')) return false;
+		const st = userStates[s.platform];
+		if (st && st.streamer && st.streamer.UPID && st.streamer.UPID === s.UPID) return false;
+		return true;
+	}
+
+	// The plugin's handlers only exist once it has sent us rc:state, so hold checks until then.
+	let pluginReady = false;
+	const pendingFirstChecks = [];
+
+	function checkFirst(event) {
+		if (!needsFirstCheck(event)) return;
+		const req = { key: `${event.sender.platform}:${event.sender.id}`, meta_id: msgId(event), historical: !!event.is_historical };
+		if (pluginReady) Widget.emit('cp:first_check', req);
+		else pendingFirstChecks.push(req);
+	}
+
+	function flushFirstChecks() {
+		pluginReady = true;
+		while (pendingFirstChecks.length) Widget.emit('cp:first_check', pendingFirstChecks.shift());
+	}
+
+	function onFirstResult(r) {
+		const m = r && r.meta_id;
+		if (!m || firstMeta.has(m)) return;
+		firstMeta.add(m);
+		for (const li of document.querySelectorAll('li.message-container')) {
+			if (li._event && msgId(li._event) === m) markFirst(li);
+		}
+		if (isAtBottom && !root.classList.contains('viewing-history')) jumpToBottom(false);
 	}
 
 	function processEvent(event) {
@@ -707,6 +798,7 @@
 				}
 				if (event.meta_id) chatElements[event.meta_id] = { element: li, event };
 				chatHistory.push({ element: li, event });
+				checkFirst(event);
 				if (chatHistory.length > MAX_EVENTS_DISPLAY) {
 					const old = chatHistory.shift();
 					old.element.remove();
@@ -835,7 +927,7 @@
 	/* Preferences                                                        */
 	/* ------------------------------------------------------------------ */
 
-	const SWITCHES = ['playDingOnMessage', 'readMessagesAloud', 'showChatTimestamps', 'showBadges', 'showViewers', 'showPlatform', 'showActivities', 'showPronouns', 'showZebraStripes', 'messageBubbles'];
+	const SWITCHES = ['playDingOnMessage', 'readMessagesAloud', 'showChatTimestamps', 'showBadges', 'showViewers', 'showPlatform', 'showActivities', 'showPronouns', 'showZebraStripes', 'messageBubbles', 'highlightFirstChatters'];
 
 	function applyPrefs() {
 		root.classList.toggle('show-timestamps', !!prefs.showChatTimestamps);
@@ -846,6 +938,7 @@
 		root.classList.toggle('show-pronouns', !!prefs.showPronouns);
 		root.classList.toggle('show-zebra-stripes', !!prefs.showZebraStripes);
 		root.classList.toggle('bubbles', prefs.messageBubbles !== false);
+		root.classList.toggle('show-first-chatters', prefs.highlightFirstChatters !== false);
 		root.classList.toggle('color-by-platform', prefs.colorBy === 'PLATFORM');
 		root.classList.toggle('color-by-user', prefs.colorBy === 'USER');
 		chatBox.style.fontSize = `${(Number(prefs.textSize) || 1) * 100}%`;
@@ -1675,8 +1768,10 @@
 			}
 		} catch (e) {}
 
+		Widget.on('cp:first', onFirstResult);
 		Widget.on('rc:state', (s) => {
 			rc = Object.assign(rc, s || {});
+			if (!pluginReady) flushFirstChecks();
 			renderTargets();
 			if ($('modal-bg').classList.contains('open')) renderAccount(s && s.error);
 		});

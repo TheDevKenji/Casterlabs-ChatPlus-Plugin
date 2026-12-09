@@ -120,6 +120,31 @@ plugins like Chat Spotlight); the new dock just listens to the same feed.
 
 - Messages show as bubbles (turn off under the cog icon → "Show messages as bubbles").
 
+### First-time chatters (1.4.0)
+A viewer's first message gets a red outline and a "First Time Chatter" tag in the bottom-right
+corner. Turn it off under the cog icon → "Highlight first-time chatters".
+
+How each platform is detected:
+
+| Platform | How |
+|---|---|
+| Twitch | Twitch's own flag (their first message ever in your channel). Exact. |
+| Rumble | Rumble has no flag, so ChatPlus remembers every Rumble chatter it has seen. Rumble messages also carry Koi's `FIRST_TIME_CHATTER` attribute, so the stock dock shows its "First time chatter" note too. |
+| YouTube, Kick, TikTok, ... | No flag in their APIs either, so ChatPlus remembers who has chatted before. Only this dock highlights them. |
+
+Settings → ChatPlus → **First-Time Chatters**:
+
+| Option | Default | |
+|---|---|---|
+| Spot first-time chatters on YouTube, Rumble and other platforms | on | Off = only Twitch's own flag is used. |
+| Forget everyone ChatPlus remembers | off | Tick to reset the list; it unticks itself. |
+
+The list is `%APPDATA%\casterlabs-caffeinated\rumble-chat\first-chatters.json`. It starts empty,
+so on the **first stream after installing 1.4.0 every YouTube/Rumble chatter counts as new once**;
+after that only genuinely new people are flagged. Chat replayed on connect (Rumble history,
+messages already in the dock when it opens) is remembered but never flagged. Your own messages
+aren't flagged (on Rumble that relies on your channel's owner badge, so you might show up once).
+
 ### Chat Spotlight compat (Settings → ChatPlus → Compat > ChatSpotlight)
 With [Chat Spotlight](../chat-spotlight) installed you can pick the on-stream message right in this dock,
 so you don't need Chat Spotlight's separate picker dock (it still works, and both stay in sync).

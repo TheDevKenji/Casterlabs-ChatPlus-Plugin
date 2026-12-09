@@ -60,6 +60,7 @@ public class RumbleChatPlugin extends CaffeinatedPlugin {
     private volatile @Nullable String dinkDataUri;
     private volatile @Nullable Config activeConfig;
     private ChatSpotlightCompat spotlight;
+    private FirstChatters firstChatters;
 
     /* Rumble follows/subs (Live Stream API polling) + the public compat API other plugins use. */
     private volatile @Nullable RumbleApiWatcher followWatcher;
@@ -90,6 +91,7 @@ public class RumbleChatPlugin extends CaffeinatedPlugin {
             }
         };
         this.account = new RumbleAccount(dataDir(), RumbleKoiBridge.LOG);
+        this.firstChatters = new FirstChatters(dataDir(), RumbleKoiBridge.LOG);
         this.iconDataUri = RumbleIcon.load();
         this.dinkDataUri = loadAppSound("dink.mp3");
 
@@ -109,6 +111,7 @@ public class RumbleChatPlugin extends CaffeinatedPlugin {
         this.applySettings(true);
         this.applyFollowSettings(true);
         this.spotlight.setOptions(ChatSpotlightCompat.Options.read(this.settings()));
+        this.applyFirstChatterSettings();
         this.getLogger().info("ChatPlus loaded.");
     }
 
@@ -118,6 +121,23 @@ public class RumbleChatPlugin extends CaffeinatedPlugin {
         this.applyFollowSettings(false);
         // Compat options never restart the Rumble connection.
         if (this.spotlight != null) this.spotlight.setOptions(ChatSpotlightCompat.Options.read(this.settings()));
+        this.applyFirstChatterSettings();
+    }
+
+    private void applyFirstChatterSettings() {
+        if (this.firstChatters == null) return;
+        WidgetSettings s = this.settings();
+        this.firstChatters.setEnabled(s.getBoolean("first_chatters.track", true));
+        // A checkbox used as a one-shot button: tick it to forget everyone, it unticks itself.
+        if (s.getBoolean("first_chatters.forget", false)) {
+            this.firstChatters.forgetAll();
+            s.set("first_chatters.forget", false);
+            this.getLogger().info("First-time chatters: forgot everyone.");
+        }
+    }
+
+    public FirstChatters getFirstChatters() {
+        return this.firstChatters;
     }
 
     @Override
@@ -125,6 +145,7 @@ public class RumbleChatPlugin extends CaffeinatedPlugin {
         this.stop();
         this.stopFollowWatcher();
         if (this.spotlight != null) this.spotlight.close();
+        if (this.firstChatters != null) this.firstChatters.save();
     }
 
     @Override
@@ -139,7 +160,7 @@ public class RumbleChatPlugin extends CaffeinatedPlugin {
 
     @Override
     public String getVersion() {
-        return "1.3.0";
+        return "1.4.0";
     }
 
     @Override
@@ -199,6 +220,11 @@ public class RumbleChatPlugin extends CaffeinatedPlugin {
                     .addItem(WidgetSettingsItem.asCheckbox("subs_enabled", "Detect paid Rumble subs and gifted subs", true))
                     .addItem(WidgetSettingsItem.asCheckbox("subs_in_chat", "Show subs in chat (\"X just subscribed!\")", true))
                     .addItem(WidgetSettingsItem.asRange("interval", "Check for new followers / subs every (seconds)", 10, 1, 5, 60))
+            )
+            .addSection(
+                new WidgetSettingsSection("first_chatters", "First-Time Chatters")
+                    .addItem(WidgetSettingsItem.asCheckbox("track", "Spot first-time chatters on YouTube, Rumble and other platforms (Twitch flags them itself; for the rest ChatPlus remembers who has chatted before)", true))
+                    .addItem(WidgetSettingsItem.asCheckbox("forget", "Forget everyone ChatPlus remembers (tick to reset; it unticks itself)", false))
             )
             // Compat with Chat Spotlight: pick the on-screen message from the ChatPlus dock.
             // Safe to turn on without Chat Spotlight installed; the dock just acts normally.
@@ -360,7 +386,7 @@ public class RumbleChatPlugin extends CaffeinatedPlugin {
                 this.getLogger().warn("No Rumble icon found in the jar (assets/rumblechat/icon.png); names will show without it.");
             }
         }
-        RumbleKoiBridge bridge = new RumbleKoiBridge(platform, chatId, cfg.showHistory, cfg.showRants, cfg.showBadges, icon);
+        RumbleKoiBridge bridge = new RumbleKoiBridge(platform, chatId, cfg.showHistory, cfg.showRants, cfg.showBadges, icon, this.firstChatters);
         final boolean[] announced = {
                 false
         };
